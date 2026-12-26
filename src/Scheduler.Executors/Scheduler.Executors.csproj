@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Scheduler.Executors</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="3.7.*" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.*" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.*" />
+    <PackageReference Include="ClosedXML" Version="0.104.*" />
+    <PackageReference Include="FluentFTP" Version="52.*" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="6.*" />
+    <PackageReference Include="MySqlConnector" Version="2.*" />
+    <PackageReference Include="Npgsql" Version="10.0.*" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.*" />
+    <PackageReference Include="RulesEngine" Version="5.*" />
+    <PackageReference Include="SSH.NET" Version="2025.*" />
+    <PackageReference Include="YamlDotNet" Version="17.*" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Scheduler.Shared\Scheduler.Shared.csproj" />
+  </ItemGroup>
+</Project>

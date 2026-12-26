@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler-manager
+  labels:
+    app: scheduler-manager
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: scheduler-manager
+  template:
+    metadata:
+      labels:
+        app: scheduler-manager
+    spec:
+      containers:
+        - name: scheduler-manager
+          image: scheduler-manager:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:8080
+            - name: ConnectionStrings__SchedulerDb
+              valueFrom:
+                secretKeyRef:
+                  name: scheduler-secrets
+                  key: database-connection-string
+            - name: Scheduler__Nats__Url
+              value: nats://nats:4222
+            - name: SCHEDULER_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: scheduler-secrets
+                  key: admin-password
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scheduler-manager
+spec:
+  selector:
+    app: scheduler-manager
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

@@ -1,0 +1,21 @@
+[Unit]
+Description=Distributed Job Scheduler Execution Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=scheduler-agent
+Group=scheduler-agent
+WorkingDirectory=/opt/scheduler-agent
+ExecStart=/opt/scheduler-agent/Scheduler.Agent
+Restart=always
+RestartSec=5
+Environment=DOTNET_ENVIRONMENT=Production
+Environment=SCHEDULER_AGENT_DATA_DIR=/var/lib/scheduler-agent
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/scheduler-agent /tmp
+
+[Install]
+WantedBy=multi-user.target

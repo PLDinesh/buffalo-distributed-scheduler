@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: scheduler-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-scheduler}
+      POSTGRES_USER: ${POSTGRES_USER:-scheduler}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      - scheduler-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-scheduler} -d ${POSTGRES_DB:-scheduler}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  nats:
+    image: nats:2-alpine
+    container_name: scheduler-nats
+    restart: unless-stopped
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    networks:
+      - scheduler-net
+
+  openobserve:
+    image: public.ecr.aws/zinclabs/openobserve:latest
+    container_name: scheduler-openobserve
+    restart: unless-stopped
+    ports:
+      - "5080:5080"
+    environment:
+      ZO_ROOT_USER_EMAIL: ${OPENOBSERVE_USER:-root@scheduler.local}
+      ZO_ROOT_USER_PASSWORD: ${OPENOBSERVE_PASSWORD:-OpenObserve@123!}
+      ZO_DATA_DIR: /data
+      ZO_COMPACT_ENABLED: "true"
+      ZO_COMPACT_DATA_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-7}
+      ZO_DISK_CACHE_MAX_SIZE: ${OPENOBSERVE_DISK_CACHE_MB:-10240}
+    volumes:
+      - openobserve_data:/data
+    networks:
+      - scheduler-net
+
+volumes:
+  pgdata:
+  openobserve_data:
+
+networks:
+  scheduler-net:
+    driver: bridge
