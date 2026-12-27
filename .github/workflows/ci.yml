@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+      - "fix/**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  dotnet-build-test:
+    name: .NET Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore Scheduler.sln
+
+      - name: Build solution (Release)
+        run: dotnet build Scheduler.sln --configuration Release --no-restore
+
+      - name: Run unit tests (Shared)
+        run: dotnet test tests/Scheduler.Shared.Tests --configuration Release --no-build --verbosity normal
+
+      - name: Run unit tests (Manager)
+        run: dotnet test tests/Scheduler.Manager.Tests --configuration Release --no-build --verbosity normal
+
+      - name: Run unit tests (Agent)
+        run: dotnet test tests/Scheduler.Agent.Tests --configuration Release --no-build --verbosity normal
+
+  ui-lint-build:
+    name: React UI Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Lint
+        working-directory: ui
+        run: npm run lint
+
+      - name: Build
+        working-directory: ui
+        run: npm run build

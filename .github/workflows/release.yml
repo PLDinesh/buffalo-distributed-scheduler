@@ -1,0 +1,280 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version (without leading 'v', e.g. 1.0.0)"
+        required: false
+        default: "0.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ui:
+    name: Build React UI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Build UI
+        working-directory: ui
+        run: npm run build
+
+      - name: Upload UI dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          if-no-files-found: error
+
+  package-linux:
+    name: Package Linux (Debian & Fedora - ${{ matrix.arch }})
+    needs: build-ui
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rid: linux-x64
+          - arch: arm64
+            rid: linux-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW="${{ inputs.version }}"
+          else
+            RAW="0.0.0"
+          fi
+          # RPM versions cannot contain hyphens; normalize '-' to '~' for both DEB and RPM prerelease sorting
+          PKG_VER="${RAW//-/\~}"
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Download UI dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui-dist
+
+      - name: Publish Manager, Agent, and CLI (${{ matrix.rid }})
+        shell: bash
+        run: |
+          STAGE="stage/${{ matrix.rid }}"
+          mkdir -p "${STAGE}/manager/wwwroot" "${STAGE}/agent" "${STAGE}/cli" dist
+
+          dotnet publish src/Scheduler.Manager/Scheduler.Manager.csproj \
+            --configuration Release \
+            --runtime "${{ matrix.rid }}" \
+            --self-contained true \
+            -p:PublishTrimmed=false \
+            -p:Version="${{ steps.ver.outputs.version }}" \
+            --output "${STAGE}/manager"
+
+          cp -r ui-dist/* "${STAGE}/manager/wwwroot/"
+
+          dotnet publish src/Scheduler.Agent/Scheduler.Agent.csproj \
+            --configuration Release \
+            --runtime "${{ matrix.rid }}" \
+            --self-contained true \
+            -p:PublishTrimmed=false \
+            -p:Version="${{ steps.ver.outputs.version }}" \
+            --output "${STAGE}/agent"
+
+          dotnet publish src/Scheduler.Cli/Scheduler.Cli.csproj \
+            --configuration Release \
+            --runtime "${{ matrix.rid }}" \
+            --self-contained true \
+            -p:PublishTrimmed=false \
+            -p:Version="${{ steps.ver.outputs.version }}" \
+            --output "${STAGE}/cli"
+
+          chmod +x "${STAGE}/manager/Scheduler.Manager" "${STAGE}/agent/Scheduler.Agent" "${STAGE}/cli/scheduler-cli"
+
+      - name: Install nFPM
+        shell: bash
+        run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo apt-get update
+          sudo apt-get install -y nfpm
+
+      - name: Build Debian (.deb) and Fedora (.rpm) packages
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.pkg_version }}
+          PKG_ARCH: ${{ matrix.arch }}
+          STAGE_DIR: stage/${{ matrix.rid }}
+        run: |
+          chmod +x deploy/packaging/scripts/postinstall.sh deploy/packaging/scripts/preremove.sh
+          nfpm package \
+            --config deploy/packaging/nfpm.yaml \
+            --packager deb \
+            --target "dist/distributed-job-scheduler_${{ steps.ver.outputs.version }}_debian_${{ matrix.arch }}.deb"
+
+          nfpm package \
+            --config deploy/packaging/nfpm.yaml \
+            --packager rpm \
+            --target "dist/distributed-job-scheduler-${{ steps.ver.outputs.version }}.fedora.${{ matrix.arch }}.rpm"
+
+      - name: Upload Linux packages (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows (${{ matrix.arch }})
+    needs: build-ui
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            rid: win-x64
+          - arch: arm64
+            rid: win-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $ver = $env:GITHUB_REF_NAME.Substring(1)
+          } elseif (-not [string]::IsNullOrWhiteSpace('${{ inputs.version }}')) {
+            $ver = '${{ inputs.version }}'
+          } else {
+            $ver = '0.0.0'
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download UI dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui-dist
+
+      - name: Publish Manager, Agent, and CLI (${{ matrix.rid }})
+        shell: pwsh
+        run: |
+          $stage = "stage/${{ matrix.rid }}"
+          New-Item -ItemType Directory -Force -Path "$stage/manager/wwwroot", "$stage/agent", "$stage/cli", "dist" | Out-Null
+
+          dotnet publish src/Scheduler.Manager/Scheduler.Manager.csproj `
+            --configuration Release `
+            --runtime "${{ matrix.rid }}" `
+            --self-contained true `
+            -p:PublishTrimmed=false `
+            -p:Version="${{ steps.ver.outputs.version }}" `
+            --output "$stage/manager"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item -Recurse -Force "ui-dist/*" "$stage/manager/wwwroot/"
+
+          dotnet publish src/Scheduler.Agent/Scheduler.Agent.csproj `
+            --configuration Release `
+            --runtime "${{ matrix.rid }}" `
+            --self-contained true `
+            -p:PublishTrimmed=false `
+            -p:Version="${{ steps.ver.outputs.version }}" `
+            --output "$stage/agent"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet publish src/Scheduler.Cli/Scheduler.Cli.csproj `
+            --configuration Release `
+            --runtime "${{ matrix.rid }}" `
+            --self-contained true `
+            -p:PublishTrimmed=false `
+            -p:Version="${{ steps.ver.outputs.version }}" `
+            --output "$stage/cli"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item "deploy/windows/*.ps1" "$stage/"
+          Copy-Item ".env.example", "README.md", "LICENSE" "$stage/"
+
+          $zipPath = "dist/distributed-job-scheduler-${{ steps.ver.outputs.version }}-windows-${{ matrix.arch }}.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+
+      - name: Upload Windows package (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [package-linux, package-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all release packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        shell: bash
+        run: |
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Create GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*
