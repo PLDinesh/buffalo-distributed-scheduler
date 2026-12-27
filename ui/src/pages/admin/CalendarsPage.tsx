@@ -46,8 +46,11 @@ export function CalendarsPage() {
   }
 
   useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let active = true;
+    void fetchJson<CalendarDto[]>('/api/calendars').then((data) => {
+      if (active) setCalendars(data);
+    });
+    return () => { active = false; };
   }, []);
 
   function selectCalendar(cal: CalendarDto) {

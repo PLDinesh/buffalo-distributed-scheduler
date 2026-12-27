@@ -19,7 +19,16 @@ export function SecretsAndPgpPage() {
   }
 
   useEffect(() => {
-    void load();
+    let active = true;
+    void Promise.all([
+      fetchJson<SecretDto[]>('/api/secrets'),
+      fetchJson<PgpKeyDto[]>('/api/pgp-keys'),
+    ]).then(([s, k]) => {
+      if (!active) return;
+      setSecrets(s);
+      setKeys(k);
+    });
+    return () => { active = false; };
   }, []);
 
   async function saveSecret() {

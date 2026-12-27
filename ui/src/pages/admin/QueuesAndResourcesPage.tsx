@@ -52,8 +52,19 @@ export function QueuesAndResourcesPage() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    void Promise.all([
+      fetchJson<QueueDto[]>('/api/queues'),
+      fetchJson<ResourceDto[]>('/api/resources'),
+    ])
+      .then(([q, r]) => {
+        if (!active) return;
+        setQueues(q);
+        setResources(r);
+      })
+      .catch((e) => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, []);
 
   async function addQueue() {
     if (!qName.trim()) return;

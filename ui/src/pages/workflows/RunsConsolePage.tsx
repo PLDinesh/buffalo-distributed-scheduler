@@ -112,8 +112,16 @@ export function RunsConsolePage() {
   }
 
   useEffect(() => {
-    void loadRuns();
-    void loadForecast();
+    let active = true;
+    void Promise.all([
+      fetchJson<WorkflowRunDto[]>('/api/runs'),
+      fetchJson<ForecastItem[]>('/api/schedules/forecast?hours=48'),
+    ]).then(([r, f]) => {
+      if (!active) return;
+      setRuns(r);
+      setForecast(f);
+    });
+    return () => { active = false; };
   }, []);
 
   const columnDefs = useMemo<ColDef<WorkflowRunDto>[]>(
@@ -183,9 +191,8 @@ export function RunsConsolePage() {
   const timelineBounds = useMemo(() => {
     const dated = runs.filter((r) => r.startedAtUtc).slice(0, 25);
     if (dated.length === 0) return { min: 0, span: 1, items: [] as WorkflowRunDto[] };
-    const nowMs = Date.now();
     const min = Math.min(...dated.map((r) => new Date(r.startedAtUtc!).getTime()));
-    const max = Math.max(...dated.map((r) => (r.completedAtUtc ? new Date(r.completedAtUtc).getTime() : nowMs)));
+    const max = Math.max(...dated.map((r) => new Date(r.completedAtUtc ?? r.startedAtUtc!).getTime()));
     return { min, span: Math.max(1000, max - min), items: dated };
   }, [runs]);
 

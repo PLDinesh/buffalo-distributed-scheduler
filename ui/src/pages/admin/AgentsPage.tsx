@@ -70,8 +70,12 @@ export function AgentsPage() {
   }, []);
 
   useEffect(() => {
-    void loadAgents();
-  }, [loadAgents]);
+    let active = true;
+    void fetchJson<AgentDto[]>('/api/agents')
+      .then((data) => { if (active) setAgents(data); })
+      .catch((e) => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, []);
 
   function openAgent(agent: AgentDto) {
     setSelectedAgent(agent);

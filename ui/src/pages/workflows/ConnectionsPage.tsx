@@ -35,7 +35,11 @@ export function ConnectionsPage() {
   }
 
   useEffect(() => {
-    void load();
+    let active = true;
+    void fetchJson<ConnectionDto[]>('/api/connections').then((data) => {
+      if (active) setConnections(data);
+    });
+    return () => { active = false; };
   }, []);
 
   async function create() {

@@ -37,8 +37,20 @@ export function AlertsPage() {
   }, [statusFilter]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let active = true;
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    void Promise.all([
+      fetchJson<AlertInstanceDto[]>(`/api/alerts${qs}`),
+      fetchJson<AlertRuleDto[]>('/api/alert-rules'),
+    ])
+      .then(([a, r]) => {
+        if (!active) return;
+        setAlerts(a);
+        setRules(r);
+      })
+      .catch((e) => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [statusFilter]);
 
   async function acknowledge(id: string) {
     await fetchJson(`/api/alerts/${id}/acknowledge`, { method: 'POST' });
