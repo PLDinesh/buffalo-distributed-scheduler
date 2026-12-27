@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { AgentsPage } from './pages/admin/AgentsPage';
+import { AlertsPage } from './pages/admin/AlertsPage';
 import { CalendarsPage } from './pages/admin/CalendarsPage';
+import { QueuesAndResourcesPage } from './pages/admin/QueuesAndResourcesPage';
 import { SecretsAndPgpPage } from './pages/admin/SecretsAndPgpPage';
 import { UsersRbacPage } from './pages/admin/UsersRbacPage';
 import { ConnectionsPage } from './pages/workflows/ConnectionsPage';
@@ -72,11 +74,13 @@ function AppShell() {
         <div className="nav-group">Workflows</div>
         <NavLink className="nav-link" to="/" end>Workflows &amp; DAGs</NavLink>
         <NavLink className="nav-link" to="/runs">Runs Console</NavLink>
+        <NavLink className="nav-link" to="/alerts">Alerts</NavLink>
         <NavLink className="nav-link" to="/connections">Connections</NavLink>
         <NavLink className="nav-link" to="/etl-rules">ETL &amp; Rules</NavLink>
 
         <div className="nav-group">Administration</div>
         <NavLink className="nav-link" to="/admin/agents">Agents</NavLink>
+        <NavLink className="nav-link" to="/admin/queues">Queues &amp; Locks</NavLink>
         <NavLink className="nav-link" to="/admin/calendars">Calendars</NavLink>
         {isAdmin && (
           <>
@@ -99,9 +103,11 @@ function AppShell() {
         <Routes>
           <Route path="/" element={<WorkflowsPage />} />
           <Route path="/runs" element={<RunsConsolePage />} />
+          <Route path="/alerts" element={<AlertsPage />} />
           <Route path="/connections" element={<ConnectionsPage />} />
           <Route path="/etl-rules" element={<EtlAndRulesPage />} />
           <Route path="/admin/agents" element={<AgentsPage />} />
+          <Route path="/admin/queues" element={<QueuesAndResourcesPage />} />
           <Route path="/admin/calendars" element={<CalendarsPage />} />
           <Route path="/admin/users" element={isAdmin ? <UsersRbacPage /> : <Navigate to="/" replace />} />
           <Route path="/admin/secrets" element={isAdmin ? <SecretsAndPgpPage /> : <Navigate to="/" replace />} />

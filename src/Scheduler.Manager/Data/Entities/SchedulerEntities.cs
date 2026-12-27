@@ -43,6 +43,8 @@ public sealed class Agent
     public string Architecture { get; set; } = string.Empty;
     public bool IsCoLocated { get; set; }
     public string Status { get; set; } = "Offline";
+    public int MaxConcurrentSteps { get; set; } = 4;
+    public int ActiveSteps { get; set; }
     public string CapabilitiesJson { get; set; } = "{}";
     public string QueuesJson { get; set; } = "[]";
     public DateTime? LastHeartbeatUtc { get; set; }
@@ -79,6 +81,15 @@ public sealed class Workflow
     public string Description { get; set; } = string.Empty;
     public int Version { get; set; } = 1;
     public bool IsActive { get; set; } = true;
+    public bool IsHeld { get; set; }
+    public string? SlaDeadlineTime { get; set; }
+    public string SlaTimeZoneId { get; set; } = "UTC";
+    public int? SlaMaxDurationMinutes { get; set; }
+    public int SlaWarningPercent { get; set; } = 80;
+    public string FolderPath { get; set; } = "/";
+    public string TagsJson { get; set; } = "[]";
+    public bool IsArchived { get; set; }
+    public DateTime? DeletedAtUtc { get; set; }
     public string VariablesJson { get; set; } = "[]";
     public string CreatedBy { get; set; } = "system";
     public DateTime CreatedAtUtc { get; set; }
@@ -104,6 +115,13 @@ public sealed class WorkflowStep
     public int TimeoutSeconds { get; set; } = 300;
     public string OnFailure { get; set; } = "abort";
     public string JoinCondition { get; set; } = "all_succeeded";
+    public bool IsSoftDisabled { get; set; }
+    public int Priority { get; set; } = 50;
+    public string RequiredResourcesJson { get; set; } = "{}";
+    public string? SuccessExitCodes { get; set; }
+    public string? LogMatchPattern { get; set; }
+    public bool LogMatchIndicatesFailure { get; set; }
+    public string? PreconditionExpression { get; set; }
     public double PositionX { get; set; }
     public double PositionY { get; set; }
 }
@@ -130,6 +148,7 @@ public sealed class WorkflowSchedule
     public string ConfigJson { get; set; } = "{}";
     public string OverlapPolicy { get; set; } = "skip";
     public bool IsEnabled { get; set; } = true;
+    public bool RunLastMissed { get; set; }
     public DateTime? NextRunUtc { get; set; }
     public DateTime? LastRunUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; }
@@ -144,6 +163,11 @@ public sealed class WorkflowRun
     public string TriggeredBy { get; set; } = "system";
     public string Status { get; set; } = "Queued";
     public string VariablesSnapshotJson { get; set; } = "{}";
+    public DateTime? SlaDeadlineUtc { get; set; }
+    public string SlaStatus { get; set; } = "None";
+    public Guid? ParentRunId { get; set; }
+    public Guid? ParentStepRunId { get; set; }
+    public int NestingDepth { get; set; }
     public DateTime QueuedAtUtc { get; set; }
     public DateTime? StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
@@ -161,10 +185,13 @@ public sealed class StepRun
     public string StepKey { get; set; } = string.Empty;
     public Guid? AgentId { get; set; }
     public int Attempt { get; set; } = 1;
+    public int Priority { get; set; } = 50;
+    public string? AssignedQueue { get; set; }
     public string Status { get; set; } = "Pending";
     public string InputsSnapshotJson { get; set; } = "{}";
     public string OutputsJson { get; set; } = "{}";
     public int? ExitCode { get; set; }
+    public DateTime? NextRetryAtUtc { get; set; }
     public DateTime? StartedAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
     public string? ErrorMessage { get; set; }
@@ -259,4 +286,67 @@ public sealed class AgentEnvironment
     public string Status { get; set; } = "Ready";
     public string DiagnosticsJson { get; set; } = "[]";
     public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class AlertRule
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public Guid? WorkflowId { get; set; }
+    public string EventType { get; set; } = "RunFailed";
+    public string ChannelType { get; set; } = "InApp";
+    public string TargetConfigJson { get; set; } = "{}";
+    public bool IsEnabled { get; set; } = true;
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class AlertInstance
+{
+    public Guid Id { get; set; }
+    public Guid? AlertRuleId { get; set; }
+    public Guid? WorkflowId { get; set; }
+    public Guid? WorkflowRunId { get; set; }
+    public Guid? StepRunId { get; set; }
+    public Guid? AgentId { get; set; }
+    public string EventType { get; set; } = string.Empty;
+    public string Severity { get; set; } = "Warning";
+    public string Status { get; set; } = "New";
+    public string Title { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public string? AcknowledgedBy { get; set; }
+    public DateTime? AcknowledgedAtUtc { get; set; }
+    public string? ResolvedBy { get; set; }
+    public DateTime? ResolvedAtUtc { get; set; }
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class ExecutionQueue
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string State { get; set; } = "Active"; // Active | Paused | Closed
+    public int MaxConcurrency { get; set; } = 10;
+    public string DispatchStrategy { get; set; } = "RoundRobin"; // RoundRobin | LeastBusy
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class ResourceLock
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public int TotalUnits { get; set; } = 1;
+    public DateTime CreatedAtUtc { get; set; }
+}
+
+public sealed class ResourceAllocation
+{
+    public Guid Id { get; set; }
+    public Guid ResourceLockId { get; set; }
+    public ResourceLock ResourceLock { get; set; } = null!;
+    public Guid WorkflowRunId { get; set; }
+    public Guid StepRunId { get; set; }
+    public int Units { get; set; } = 1;
+    public DateTime AllocatedAtUtc { get; set; }
 }

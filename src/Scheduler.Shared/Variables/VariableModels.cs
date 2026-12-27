@@ -7,7 +7,10 @@ public sealed record VariableDefinition(
     string Name,
     VariableType Type,
     string? DefaultValue = null,
-    string? Formula = null);
+    string? Formula = null,
+    bool Required = false,
+    IReadOnlyList<string>? AllowedValues = null,
+    string? Description = null);
 
 public sealed class FormulaEvaluationException : Exception
 {

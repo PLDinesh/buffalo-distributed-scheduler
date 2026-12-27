@@ -14,4 +14,5 @@ public sealed class AgentOptions
     public List<string> Queues { get; set; } = ["default"];
     public int HeartbeatIntervalSeconds { get; set; } = 30;
     public int OutboxReplayIntervalSeconds { get; set; } = 5;
+    public int MaxConcurrentSteps { get; set; } = 4;
 }

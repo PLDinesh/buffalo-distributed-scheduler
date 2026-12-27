@@ -6,11 +6,17 @@ public static class NatsSubjects
 {
     public static string StepDispatchByAgent(Guid agentId) => $"scheduler.steps.agent.{agentId:N}";
     public static string StepDispatchByQueue(string queue) => $"scheduler.steps.queue.{queue}";
+    public static string StepCancelByAgent(Guid agentId) => $"scheduler.steps.cancel.{agentId:N}";
     public const string StepDispatchCoLocated = "scheduler.steps.colocated";
     public const string StepStatusReceipt = "scheduler.receipts.step";
     public const string AgentHeartbeat = "scheduler.agents.heartbeat";
     public static string ProvisionRequest(Guid agentId) => $"scheduler.provision.agent.{agentId:N}";
 }
+
+public sealed record StepCancelMessage(
+    Guid RunId,
+    Guid StepRunId,
+    string Reason);
 
 public sealed record StepDispatchMessage(
     Guid RunId,
@@ -25,7 +31,11 @@ public sealed record StepDispatchMessage(
     IReadOnlyList<string>? SecretsToRedact = null,
     string? TargetAgentId = null,
     string? TargetQueue = null,
-    bool IsCoLocated = false);
+    bool IsCoLocated = false,
+    string? SuccessExitCodes = null,
+    string? LogMatchPattern = null,
+    bool LogMatchIndicatesFailure = false,
+    int Priority = 50);
 
 public sealed record StepReceiptMessage(
     string IdempotencyKey,

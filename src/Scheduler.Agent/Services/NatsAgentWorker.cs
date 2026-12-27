@@ -51,7 +51,8 @@ public sealed class NatsAgentWorker(
                 subjects.Add(NatsSubjects.StepDispatchCoLocated);
             }
 
-            var subTasks = subjects.Select(subject => ConsumeSubjectAsync(nats, subject, stoppingToken)).ToList();
+            var subTasks = subjects.Select(subject => ConsumeDispatchSubjectAsync(nats, subject, stoppingToken)).ToList();
+            subTasks.Add(ConsumeCancelSubjectAsync(nats, NatsSubjects.StepCancelByAgent(opts.AgentId), stoppingToken));
             await Task.WhenAll(subTasks);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -66,7 +67,7 @@ public sealed class NatsAgentWorker(
         await heartbeatTask;
     }
 
-    private async Task ConsumeSubjectAsync(NatsConnection nats, string subject, CancellationToken ct)
+    private async Task ConsumeDispatchSubjectAsync(NatsConnection nats, string subject, CancellationToken ct)
     {
         await foreach (var msg in nats.SubscribeAsync<string>(subject, cancellationToken: ct))
         {
@@ -80,12 +81,46 @@ public sealed class NatsAgentWorker(
                 var dispatch = JsonSerializer.Deserialize<StepDispatchMessage>(msg.Data, JsonOptions);
                 if (dispatch is not null)
                 {
-                    await coordinator.ExecuteAsync(dispatch, ct);
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await coordinator.ExecuteAsync(dispatch, ct);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogError(ex, "Background step execution failed for {StepKey} ({StepRunId}).", dispatch.StepKey, dispatch.StepRunId);
+                        }
+                    }, ct);
                 }
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Failed to process dispatched message on subject {Subject}.", subject);
+                logger.LogError(ex, "Failed to deserialize dispatched message on subject {Subject}.", subject);
+            }
+        }
+    }
+
+    private async Task ConsumeCancelSubjectAsync(NatsConnection nats, string subject, CancellationToken ct)
+    {
+        await foreach (var msg in nats.SubscribeAsync<string>(subject, cancellationToken: ct))
+        {
+            if (string.IsNullOrWhiteSpace(msg.Data))
+            {
+                continue;
+            }
+
+            try
+            {
+                var cancel = JsonSerializer.Deserialize<StepCancelMessage>(msg.Data, JsonOptions);
+                if (cancel is not null)
+                {
+                    coordinator.TryCancelStep(cancel.StepRunId);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to process cancel message on subject {Subject}.", subject);
             }
         }
     }
@@ -102,7 +137,7 @@ public sealed class NatsAgentWorker(
             else
             {
                 var ok = await managerApi.SendHeartbeatAsync(
-                    new AgentHeartbeatMessage(opts.AgentId, "Online", DateTime.UtcNow, ActiveSteps: 0),
+                    new AgentHeartbeatMessage(opts.AgentId, "Online", DateTime.UtcNow, coordinator.ActiveStepCount),
                     ct);
                 if (!ok)
                 {

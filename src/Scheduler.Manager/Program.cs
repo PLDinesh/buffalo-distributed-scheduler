@@ -13,6 +13,7 @@ using Scheduler.Executors.Languages;
 using Scheduler.Executors.Rules;
 using Scheduler.Manager.Data;
 using Scheduler.Manager.Data.Entities;
+using Scheduler.Manager.Endpoints;
 using Scheduler.Manager.Options;
 using Scheduler.Manager.Scheduling;
 using Scheduler.Manager.Security;
@@ -51,6 +52,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddHttpClient<LocalLlmFormatAssistant>();
 builder.Services.AddScoped<DatabaseSeeder>();
 builder.Services.AddScoped<AuditLogService>();
+builder.Services.AddScoped<AlertService>();
 builder.Services.AddScoped<WorkflowOrchestrator>();
 builder.Services.AddScoped<IAuthProvider, LocalAuthProvider>();
 builder.Services.AddScoped<IAuthProvider, LdapAuthProvider>();
@@ -131,22 +133,7 @@ using (var scope = app.Services.CreateScope())
         }
 
         // Safe idempotent DDL guard for existing local PostgreSQL volumes
-        await db.Database.ExecuteSqlRawAsync("""
-            CREATE TABLE IF NOT EXISTS "AgentEnvironments" (
-                "Id" uuid PRIMARY KEY,
-                "AgentId" uuid NOT NULL,
-                "AgentName" text NOT NULL,
-                "Name" text NOT NULL,
-                "DisplayName" text NOT NULL,
-                "Runtime" text NOT NULL,
-                "Version" text NULL,
-                "WorkspacePath" text NOT NULL,
-                "Status" text NOT NULL,
-                "DiagnosticsJson" text NOT NULL,
-                "CreatedAtUtc" timestamp with time zone NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_AgentEnvironments_AgentId_Name" ON "AgentEnvironments" ("AgentId", "Name");
-            """);
+        await SchemaUpgradeGuard.EnsureSchemaAsync(db);
 
         await seeder.SeedAsync();
     }
@@ -744,9 +731,10 @@ api.MapPost("/agents/{id:guid}/heartbeat", async (Guid id, [FromBody] AgentHeart
     if (agent is null) return Results.NotFound();
 
     agent.LastHeartbeatUtc = hb.TimestampUtc;
+    agent.ActiveSteps = hb.ActiveSteps;
     if (agent.Status != "Draining") agent.Status = hb.Status;
     await db.SaveChangesAsync(ct);
-    return Results.Ok(new { agent.Id, agent.Status, agent.LastHeartbeatUtc });
+    return Results.Ok(new { agent.Id, agent.Status, agent.ActiveSteps, agent.LastHeartbeatUtc });
 })
 .AllowAnonymous()
 .WithTags("Agents");
@@ -856,12 +844,30 @@ api.MapPost("/agents/{id:guid}/provision", async (Guid id, [FromBody] Provisioni
 .WithTags("Agents");
 
 // --- Workflows & Schedules ---
-api.MapGet("/workflows", async (SchedulerDbContext db, CancellationToken ct) =>
+api.MapGet("/workflows", async ([FromQuery] bool includeArchived, [FromQuery] string? folder, [FromQuery] string? tag, SchedulerDbContext db, CancellationToken ct) =>
 {
-    var workflows = await db.Workflows
+    var query = db.Workflows
         .AsNoTracking()
         .Include(w => w.Steps)
         .Include(w => w.Dependencies)
+        .AsQueryable();
+
+    if (!includeArchived)
+    {
+        query = query.Where(w => !w.IsArchived);
+    }
+
+    if (!string.IsNullOrWhiteSpace(folder))
+    {
+        query = query.Where(w => w.FolderPath.StartsWith(folder));
+    }
+
+    if (!string.IsNullOrWhiteSpace(tag))
+    {
+        query = query.Where(w => w.TagsJson.Contains(tag));
+    }
+
+    var workflows = await query
         .OrderBy(w => w.Key)
         .ThenByDescending(w => w.Version)
         .Select(w => new
@@ -872,6 +878,14 @@ api.MapGet("/workflows", async (SchedulerDbContext db, CancellationToken ct) =>
             w.Description,
             w.Version,
             w.IsActive,
+            w.IsHeld,
+            w.SlaDeadlineTime,
+            w.SlaTimeZoneId,
+            w.SlaMaxDurationMinutes,
+            w.SlaWarningPercent,
+            w.FolderPath,
+            w.TagsJson,
+            w.IsArchived,
             w.VariablesJson,
             Steps = w.Steps.OrderBy(s => s.StepKey).Select(s => new
             {
@@ -882,6 +896,14 @@ api.MapGet("/workflows", async (SchedulerDbContext db, CancellationToken ct) =>
                 s.JoinCondition,
                 s.OnFailure,
                 s.TimeoutSeconds,
+                s.IsSoftDisabled,
+                s.Priority,
+                s.RetryPolicyJson,
+                s.RequiredResourcesJson,
+                s.SuccessExitCodes,
+                s.LogMatchPattern,
+                s.LogMatchIndicatesFailure,
+                s.PreconditionExpression,
                 s.PositionX,
                 s.PositionY,
                 s.InputsJson,
@@ -912,6 +934,12 @@ api.MapPost("/workflows", async ([FromBody] CreateWorkflowRequest request, Sched
     var nextVersion = (await db.Workflows.Where(w => w.Key == request.Key).MaxAsync(w => (int?)w.Version, ct) ?? 0) + 1;
 
     var workflow = BuildWorkflowEntity(request.Key, request.Name, request.Description, request.VariablesJson, nextVersion, request.Steps, request.Dependencies, now);
+    workflow.SlaDeadlineTime = request.SlaDeadlineTime;
+    workflow.SlaTimeZoneId = string.IsNullOrWhiteSpace(request.SlaTimeZoneId) ? "UTC" : request.SlaTimeZoneId;
+    workflow.SlaMaxDurationMinutes = request.SlaMaxDurationMinutes;
+    workflow.SlaWarningPercent = request.SlaWarningPercent ?? 80;
+    workflow.FolderPath = string.IsNullOrWhiteSpace(request.FolderPath) ? "/" : request.FolderPath;
+    workflow.TagsJson = string.IsNullOrWhiteSpace(request.TagsJson) ? "[]" : request.TagsJson;
     db.Workflows.Add(workflow);
     await db.SaveChangesAsync(ct);
     await audit.RecordAsync("api", "WorkflowCreated", "Workflow", workflow.Id.ToString(), new { workflow.Key, workflow.Version }, ct: ct);
@@ -947,6 +975,12 @@ api.MapPut("/workflows/{id:guid}", async (Guid id, [FromBody] UpdateWorkflowRequ
     {
         var nextVersion = (await db.Workflows.Where(w => w.Key == existing.Key).MaxAsync(w => (int?)w.Version, ct) ?? 0) + 1;
         var clone = BuildWorkflowEntity(existing.Key, request.Name, request.Description, request.VariablesJson, nextVersion, request.Steps, request.Dependencies, now);
+        clone.SlaDeadlineTime = request.SlaDeadlineTime ?? existing.SlaDeadlineTime;
+        clone.SlaTimeZoneId = string.IsNullOrWhiteSpace(request.SlaTimeZoneId) ? existing.SlaTimeZoneId : request.SlaTimeZoneId;
+        clone.SlaMaxDurationMinutes = request.SlaMaxDurationMinutes ?? existing.SlaMaxDurationMinutes;
+        clone.SlaWarningPercent = request.SlaWarningPercent ?? existing.SlaWarningPercent;
+        clone.FolderPath = string.IsNullOrWhiteSpace(request.FolderPath) ? existing.FolderPath : request.FolderPath;
+        clone.TagsJson = string.IsNullOrWhiteSpace(request.TagsJson) ? existing.TagsJson : request.TagsJson;
         db.Workflows.Add(clone);
         await db.SaveChangesAsync(ct);
         await audit.RecordAsync("api", "WorkflowVersionCreated", "Workflow", clone.Id.ToString(), new { clone.Key, clone.Version }, ct: ct);
@@ -956,6 +990,12 @@ api.MapPut("/workflows/{id:guid}", async (Guid id, [FromBody] UpdateWorkflowRequ
     existing.Name = request.Name;
     existing.Description = request.Description ?? string.Empty;
     existing.VariablesJson = request.VariablesJson ?? "[]";
+    existing.SlaDeadlineTime = request.SlaDeadlineTime;
+    if (!string.IsNullOrWhiteSpace(request.SlaTimeZoneId)) existing.SlaTimeZoneId = request.SlaTimeZoneId;
+    existing.SlaMaxDurationMinutes = request.SlaMaxDurationMinutes;
+    if (request.SlaWarningPercent.HasValue) existing.SlaWarningPercent = request.SlaWarningPercent.Value;
+    if (!string.IsNullOrWhiteSpace(request.FolderPath)) existing.FolderPath = request.FolderPath;
+    if (!string.IsNullOrWhiteSpace(request.TagsJson)) existing.TagsJson = request.TagsJson;
     existing.UpdatedAtUtc = now;
 
     db.StepDependencies.RemoveRange(existing.Dependencies);
@@ -979,6 +1019,13 @@ api.MapPut("/workflows/{id:guid}", async (Guid id, [FromBody] UpdateWorkflowRequ
             TimeoutSeconds = s.TimeoutSeconds ?? 300,
             OnFailure = s.OnFailure ?? "abort",
             JoinCondition = s.JoinCondition ?? "all_succeeded",
+            IsSoftDisabled = s.IsSoftDisabled,
+            Priority = s.Priority ?? 50,
+            RequiredResourcesJson = s.RequiredResourcesJson ?? "{}",
+            SuccessExitCodes = s.SuccessExitCodes,
+            LogMatchPattern = s.LogMatchPattern,
+            LogMatchIndicatesFailure = s.LogMatchIndicatesFailure,
+            PreconditionExpression = s.PreconditionExpression,
             PositionX = s.PositionX,
             PositionY = s.PositionY
         };
@@ -1006,16 +1053,29 @@ api.MapPut("/workflows/{id:guid}", async (Guid id, [FromBody] UpdateWorkflowRequ
 .RequireAuthorization("Operator")
 .WithTags("Workflows");
 
-api.MapDelete("/workflows/{id:guid}", async (Guid id, SchedulerDbContext db, AuditLogService audit, CancellationToken ct) =>
+api.MapDelete("/workflows/{id:guid}", async (Guid id, [FromQuery] bool permanent, SchedulerDbContext db, AuditLogService audit, CancellationToken ct) =>
 {
     var wf = await db.Workflows.Include(w => w.Dependencies).Include(w => w.Steps).FirstOrDefaultAsync(w => w.Id == id, ct);
     if (wf is null) return Results.NotFound();
 
-    db.StepDependencies.RemoveRange(wf.Dependencies);
-    db.WorkflowSteps.RemoveRange(wf.Steps);
-    db.Workflows.Remove(wf);
-    await db.SaveChangesAsync(ct);
-    await audit.RecordAsync("api", "WorkflowDeleted", "Workflow", id.ToString(), ct: ct);
+    if (permanent)
+    {
+        db.StepDependencies.RemoveRange(wf.Dependencies);
+        db.WorkflowSteps.RemoveRange(wf.Steps);
+        db.Workflows.Remove(wf);
+        await db.SaveChangesAsync(ct);
+        await audit.RecordAsync("api", "WorkflowDeletedPermanently", "Workflow", id.ToString(), ct: ct);
+    }
+    else
+    {
+        wf.IsArchived = true;
+        wf.IsActive = false;
+        wf.DeletedAtUtc = DateTime.UtcNow;
+        wf.UpdatedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await audit.RecordAsync("api", "WorkflowArchived", "Workflow", id.ToString(), ct: ct);
+    }
+
     return Results.NoContent();
 })
 .RequireAuthorization("Operator")
@@ -1041,6 +1101,7 @@ api.MapPost("/workflows/{id:guid}/schedules", async (Guid id, [FromBody] CreateS
         ConfigJson = req.ConfigJson,
         OverlapPolicy = string.IsNullOrWhiteSpace(req.OverlapPolicy) ? "skip" : req.OverlapPolicy,
         IsEnabled = req.IsEnabled ?? true,
+        RunLastMissed = req.RunLastMissed ?? false,
         NextRunUtc = nextRun,
         CreatedAtUtc = DateTime.UtcNow
     };
@@ -1068,13 +1129,17 @@ api.MapPost("/workflows/{id:guid}/runs", async (Guid id, [FromBody] TriggerRunRe
 {
     try
     {
-        var run = await orchestrator.StartRunAsync(id, "Manual", request?.TriggeredBy ?? "api", null, request?.Parameters, ct);
+        var run = await orchestrator.StartRunAsync(id, "Manual", request?.TriggeredBy ?? "api", null, request?.Parameters, request?.IgnoreHold ?? false, ct: ct);
         await audit.RecordAsync(request?.TriggeredBy ?? "api", "WorkflowTriggered", "WorkflowRun", run.Id.ToString(), new { workflowId = id }, ct: ct);
-        return Results.Created($"/api/runs/{run.Id}", new { run.Id, run.WorkflowId, run.Status, run.QueuedAtUtc });
+        return Results.Created($"/api/runs/{run.Id}", new { run.Id, run.WorkflowId, run.Status, run.QueuedAtUtc, run.SlaDeadlineUtc, run.SlaStatus });
     }
     catch (KeyNotFoundException ex)
     {
         return Results.Problem(title: "Workflow not found", detail: ex.Message, statusCode: StatusCodes.Status404NotFound);
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.Problem(title: "Workflow is held", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
     }
 })
 .RequireAuthorization("Operator")
@@ -1102,6 +1167,8 @@ api.MapGet("/runs", async (SchedulerDbContext db, CancellationToken ct) =>
             r.TriggerType,
             r.TriggeredBy,
             r.Status,
+            r.SlaDeadlineUtc,
+            r.SlaStatus,
             r.QueuedAtUtc,
             r.StartedAtUtc,
             r.CompletedAtUtc
@@ -1127,6 +1194,8 @@ api.MapGet("/runs/{id:guid}", async (Guid id, SchedulerDbContext db, Cancellatio
             r.TriggerType,
             r.TriggeredBy,
             r.Status,
+            r.SlaDeadlineUtc,
+            r.SlaStatus,
             r.VariablesSnapshotJson,
             r.QueuedAtUtc,
             r.StartedAtUtc,
@@ -1134,6 +1203,7 @@ api.MapGet("/runs/{id:guid}", async (Guid id, SchedulerDbContext db, Cancellatio
             r.ErrorMessage,
             StepRuns = r.StepRuns
                 .OrderBy(s => s.StepKey)
+                .ThenBy(s => s.Attempt)
                 .Select(s => new
                 {
                     s.Id,
@@ -1141,8 +1211,11 @@ api.MapGet("/runs/{id:guid}", async (Guid id, SchedulerDbContext db, Cancellatio
                     s.StepKey,
                     s.AgentId,
                     s.Attempt,
+                    s.Priority,
+                    s.AssignedQueue,
                     s.Status,
                     s.ExitCode,
+                    s.NextRetryAtUtc,
                     s.StartedAtUtc,
                     s.CompletedAtUtc,
                     s.ErrorMessage,
@@ -1266,6 +1339,10 @@ api.MapGet("/runs/{runId:guid}/steps/{stepRunId:guid}/logs", async (Guid runId, 
 .RequireAuthorization("Authenticated")
 .WithTags("Logs");
 
+api.MapOperationsEndpoints();
+api.MapScaleOpsEndpoints();
+api.MapAuthoringEndpoints();
+
 app.Lifetime.ApplicationStopped.Register(LogManager.Flush);
 app.Run();
 
@@ -1310,6 +1387,13 @@ static Workflow BuildWorkflowEntity(
             TimeoutSeconds = s.TimeoutSeconds ?? 300,
             OnFailure = s.OnFailure ?? "abort",
             JoinCondition = s.JoinCondition ?? "all_succeeded",
+            IsSoftDisabled = s.IsSoftDisabled,
+            Priority = s.Priority ?? 50,
+            RequiredResourcesJson = s.RequiredResourcesJson ?? "{}",
+            SuccessExitCodes = s.SuccessExitCodes,
+            LogMatchPattern = s.LogMatchPattern,
+            LogMatchIndicatesFailure = s.LogMatchIndicatesFailure,
+            PreconditionExpression = s.PreconditionExpression,
             PositionX = s.PositionX,
             PositionY = s.PositionY
         };
@@ -1359,8 +1443,8 @@ public sealed record CreateRuleSetRequest(string Name, string? Description, stri
 public sealed record ValidateRulesRequest(string RulesJson);
 public sealed record GuessFormatRequest(string SampleText, string? LocalLlmEndpoint = null, string? Model = null);
 public sealed record FormulaPreviewRequest(string Expression, string? CalendarCode = null, DateOnly? ReferenceDate = null);
-public sealed record CreateScheduleRequest(string Name, string TriggerType, string ConfigJson, string? OverlapPolicy = "skip", bool? IsEnabled = true);
-public sealed record TriggerRunRequest(string? TriggeredBy = "api", Dictionary<string, string>? Parameters = null);
+public sealed record CreateScheduleRequest(string Name, string TriggerType, string ConfigJson, string? OverlapPolicy = "skip", bool? IsEnabled = true, bool? RunLastMissed = false);
+public sealed record TriggerRunRequest(string? TriggeredBy = "api", Dictionary<string, string>? Parameters = null, bool IgnoreHold = false);
 public sealed record CreateAgentRequest(string Name, string? HostName, string? OsPlatform, string? Architecture, bool IsCoLocated, IReadOnlyList<string>? Queues, IReadOnlyList<string>? SupportedStepTypes);
 
 public sealed record CreateWorkflowRequest(
@@ -1369,7 +1453,13 @@ public sealed record CreateWorkflowRequest(
     string? Description,
     string? VariablesJson,
     IReadOnlyList<CreateStepRequest> Steps,
-    IReadOnlyList<CreateDependencyRequest> Dependencies);
+    IReadOnlyList<CreateDependencyRequest> Dependencies,
+    string? SlaDeadlineTime = null,
+    string? SlaTimeZoneId = "UTC",
+    int? SlaMaxDurationMinutes = null,
+    int? SlaWarningPercent = 80,
+    string? FolderPath = "/",
+    string? TagsJson = "[]");
 
 public sealed record UpdateWorkflowRequest(
     string Name,
@@ -1377,7 +1467,13 @@ public sealed record UpdateWorkflowRequest(
     string? VariablesJson,
     IReadOnlyList<CreateStepRequest> Steps,
     IReadOnlyList<CreateDependencyRequest> Dependencies,
-    bool SaveAsNewVersion = false);
+    bool SaveAsNewVersion = false,
+    string? SlaDeadlineTime = null,
+    string? SlaTimeZoneId = null,
+    int? SlaMaxDurationMinutes = null,
+    int? SlaWarningPercent = null,
+    string? FolderPath = null,
+    string? TagsJson = null);
 
 public sealed record CreateStepRequest(
     string StepKey,
@@ -1391,7 +1487,14 @@ public sealed record CreateStepRequest(
     string? OnFailure,
     string? JoinCondition,
     double PositionX = 0,
-    double PositionY = 0);
+    double PositionY = 0,
+    bool IsSoftDisabled = false,
+    int? Priority = 50,
+    string? RequiredResourcesJson = null,
+    string? SuccessExitCodes = null,
+    string? LogMatchPattern = null,
+    bool LogMatchIndicatesFailure = false,
+    string? PreconditionExpression = null);
 
 public sealed record CreateDependencyRequest(
     string StepKey,
