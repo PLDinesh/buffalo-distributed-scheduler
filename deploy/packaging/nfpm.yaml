@@ -1,0 +1,55 @@
+name: distributed-job-scheduler
+arch: "${PKG_ARCH}"
+platform: linux
+version: "${VERSION}"
+release: "1"
+section: utils
+priority: optional
+maintainer: "Distributed Job Scheduler Maintainers"
+description: |
+  Lightweight, cross-platform distributed job scheduling and workflow management platform.
+  Includes Central Manager (with bundled React Web UI), Execution Agent, and CLI.
+license: Apache-2.0
+
+contents:
+  - src: "${STAGE_DIR}/manager/"
+    dst: /opt/scheduler-manager
+  - src: "${STAGE_DIR}/agent/"
+    dst: /opt/scheduler-agent
+  - src: "${STAGE_DIR}/cli/scheduler-cli"
+    dst: /usr/local/bin/scheduler-cli
+    file_info:
+      mode: 0755
+  - src: deploy/systemd/scheduler-manager.service
+    dst: /usr/lib/systemd/system/scheduler-manager.service
+    file_info:
+      mode: 0644
+  - src: deploy/systemd/scheduler-agent.service
+    dst: /usr/lib/systemd/system/scheduler-agent.service
+    file_info:
+      mode: 0644
+  - src: .env.example
+    dst: /etc/scheduler/scheduler.env.example
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/distributed-job-scheduler/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/distributed-job-scheduler/LICENSE
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: deploy/packaging/scripts/postinstall.sh
+  preremove: deploy/packaging/scripts/preremove.sh
+
+overrides:
+  deb:
+    depends:
+      - ca-certificates
+  rpm:
+    depends:
+      - ca-certificates

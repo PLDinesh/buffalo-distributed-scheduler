@@ -1,0 +1,22 @@
+[Unit]
+Description=Distributed Job Scheduler Central Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=scheduler-manager
+Group=scheduler-manager
+WorkingDirectory=/opt/scheduler-manager
+ExecStart=/opt/scheduler-manager/Scheduler.Manager
+Restart=always
+RestartSec=5
+Environment=DOTNET_ENVIRONMENT=Production
+Environment=ASPNETCORE_ENVIRONMENT=Production
+EnvironmentFile=-/etc/scheduler/scheduler.env
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/scheduler-manager /tmp
+
+[Install]
+WantedBy=multi-user.target
