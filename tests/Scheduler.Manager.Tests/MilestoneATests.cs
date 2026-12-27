@@ -262,6 +262,14 @@ public sealed class MilestoneATests
         }
     }
 
+    [Fact]
+    public async Task SchemaUpgradeGuard_NoOpsOnInMemory_AndContainsLiteralJsonDefaults()
+    {
+        await using var db = CreateDb();
+        await SchemaUpgradeGuard.EnsureSchemaAsync(db);
+        Assert.Contains("DEFAULT '{}'", SchemaUpgradeGuard.UpgradeDdl, StringComparison.Ordinal);
+    }
+
     private static StepReceiptMessage MakeReceipt(Guid runId, Guid stepRunId, string stepKey, int attempt, StepRunStatus status, string? error = null) =>
         new($"{stepRunId:N}:{attempt}:test", runId, stepRunId, stepKey, Guid.NewGuid(), attempt, status, status == StepRunStatus.Succeeded ? 0 : 1, error, null, DateTime.UtcNow, DateTime.UtcNow);
 
