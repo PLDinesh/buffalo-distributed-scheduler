@@ -22,7 +22,11 @@ export function UsersRbacPage() {
   }
 
   useEffect(() => {
-    void load();
+    let active = true;
+    void fetchJson<UserDto[]>('/api/users').then((data) => {
+      if (active) setUsers(data);
+    });
+    return () => { active = false; };
   }, []);
 
   async function createUser() {
