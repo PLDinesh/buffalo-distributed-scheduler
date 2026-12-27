@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>scheduler-cli</AssemblyName>
+    <RootNamespace>Scheduler.Cli</RootNamespace>
+  </PropertyGroup>
+</Project>

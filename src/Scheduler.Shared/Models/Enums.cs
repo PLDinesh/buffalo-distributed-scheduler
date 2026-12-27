@@ -25,11 +25,37 @@ public enum StepRunStatus
 {
     Pending,
     Queued,
+    WaitingResource,
+    WaitingRetry,
     Running,
     Succeeded,
     Failed,
     Skipped,
     Cancelled
+}
+
+public enum AlertEventType
+{
+    RunFailed,
+    RunSucceeded,
+    StepFailed,
+    SlaWarning,
+    SlaBreached,
+    AgentOffline
+}
+
+public enum AlertChannelType
+{
+    InApp,
+    Webhook,
+    Email
+}
+
+public enum AlertStatus
+{
+    New,
+    Acknowledged,
+    Resolved
 }
 
 public enum VariableType

@@ -12,11 +12,14 @@ A lightweight, cross-platform (`linux-x64`, `linux-arm64`, `win-x64`, `win-arm64
   - Cross-platform language blocks (`python`, `nodejs`, `csharp` strictly `net10.0` / `net11.0`) + UI-driven `EnvironmentProvisioner`
   - Databases (strictly `SqlServer`, `MySql`, `PostgreSql`, `Oracle`) with best-effort parameter detection
   - Transfer & Crypto (`sftp`, `ftp`, `s3`, `azure_blob`, `pgp_encrypt`, `pgp_decrypt`, `zip_extract`)
+  - Cloud SDK executors (`aws_lambda_invoke`, `aws_sqs_publish`, `azure_service_bus_publish`)
+  - Control flow (`wait`, `trigger_workflow` sub-workflows)
   - Portable JSON/YAML REST API client (`None`, `Basic`, `Bearer`, `ApiKey`, `OAuth2ClientCredentials`, `mTLS`)
   - ETL (`csv`, `tsv`, `txt`, `fixed_width`, `xlsx`) + heuristic `FormatGuesser` + optional local LLM assistant
   - Declarative `.NET` `RulesEngine`
 - **`src/Scheduler.Agent`** — Cross-platform Execution Agent supporting Windows Service, Linux `systemd`, and console/co-located modes, with capability detection, SQLite WAL offline outbox, FIFO receipt replay, 10 MB gzipped chunk uploader, and cross-platform `FileWatcherService`.
-- **`ui/`** — React + TypeScript + Vite SPA with visual SVG DAG canvas, syntax-checking code editor, Workflows, Runs Console, Connections, ETL & Rules, Agents & Provisioning, Calendars, Users/RBAC, and Secrets/PGP admin pages.
+- **`src/Scheduler.Cli`** — Lightweight zero-dependency CLI (`scheduler-cli`) wrapping the Manager REST API (`login`, `workflows`, `runs`, `agents`).
+- **`ui/`** — React + TypeScript + Vite SPA with visual SVG DAG canvas, syntax-checking code editor, Workflows (folders/tags/versioning/export-import/parameterized trigger), Runs Console (SLA, cancel/retry/override, Timeline & 48h Forecast), Alerts Inbox & Rules, Queues & Resource Locks, Connections, ETL & Rules, Agents & Provisioning, Calendars, Users/RBAC, and Secrets/PGP admin pages.
 
 ## Quickstart
 
@@ -93,10 +96,30 @@ cd ui && npm install && npm run lint && npm run build
 - Health / Readiness: `GET /health`, `GET /ready`
 - OpenAPI / Swagger UI (Development): `/openapi/v1.json`, `/swagger`
 - Auth: `POST /api/auth/login`, `GET /api/auth/me`
-- Workflows & Schedules: `/api/workflows`, `/api/workflows/{id}/schedules`, `/api/workflows/{id}/runs`
-- Runs & Chunked Logs: `/api/runs`, `/api/runs/{id}`, `/api/runs/{runId}/steps/{stepRunId}/receipt`, `/api/runs/{runId}/steps/{stepRunId}/logs/chunks`, `/api/runs/{runId}/steps/{stepRunId}/logs`
-- Agents & Provisioning: `/api/agents`, `/api/agents/register`, `/api/agents/{id}/heartbeat`, `/api/agents/{id}/drain`, `/api/agents/{id}/provision`
+- Workflows & Schedules: `/api/workflows` (filter by `folder`, `tag`, `includeArchived`), `/api/workflows/by-key/{key}/versions`, `/api/workflows/{id}/rollback`, `/api/workflows/{id}/restore`, `/api/workflows/{id}/hold`, `/api/workflows/{id}/release`, `/api/workflows/export`, `/api/workflows/import`, `/api/workflows/{id}/schedules`, `/api/schedules/forecast`, `/api/workflows/{id}/runs`
+- Runs, Controls & Chunked Logs: `/api/runs`, `/api/runs/{id}`, `/api/runs/{id}/cancel`, `/api/runs/{id}/steps/{stepRunId}/retry`, `/api/runs/{id}/steps/{stepRunId}/override-status`, `/api/runs/{runId}/steps/{stepRunId}/receipt`, `/api/runs/{runId}/steps/{stepRunId}/logs/chunks`, `/api/runs/{runId}/steps/{stepRunId}/logs`
+- Alerts, Queues & Resources: `/api/alerts`, `/api/alerts/{id}/acknowledge`, `/api/alerts/{id}/resolve`, `/api/alert-rules`, `/api/queues`, `/api/queues/{id}/state`, `/api/resources`
+- Agents & Provisioning: `/api/agents`, `/api/agents/register`, `/api/agents/{id}/heartbeat`, `/api/agents/{id}/drain`, `/api/agents/{id}/activate`, `/api/agents/{id}/provision`
 - Admin & Tools: `/api/calendars`, `/api/users`, `/api/roles`, `/api/secrets`, `/api/pgp-keys`, `/api/connections`, `/api/rulesets`, `/api/etl/guess-format`, `/api/formulas/preview`, `/api/audit-logs`
+
+### 5. CLI Usage (`scheduler-cli`)
+```bash
+dotnet run --project src/Scheduler.Cli -- login --url http://localhost:5000 --user admin --password <password>
+dotnet run --project src/Scheduler.Cli -- workflows list
+dotnet run --project src/Scheduler.Cli -- workflows export workflows.json
+dotnet run --project src/Scheduler.Cli -- workflows import workflows.json
+dotnet run --project src/Scheduler.Cli -- runs trigger <workflowId> --param env=prod
+dotnet run --project src/Scheduler.Cli -- runs status <runId>
+dotnet run --project src/Scheduler.Cli -- runs cancel <runId>
+dotnet run --project src/Scheduler.Cli -- agents drain <agentId>
+```
+
+### 6. Alerting & Retention Config Keys
+| Key | Purpose |
+| :--- | :--- |
+| `Scheduler__HistoryRetentionDays` | Days to retain terminal runs, log chunks, and receipts (default `30`) |
+| `Scheduler__AuditRetentionDays` | Days to retain audit log entries (default `90`) |
+| `Scheduler__Smtp__Host` / `Port` / `EnableSsl` / `Username` / `Password` / `FromAddress` | Optional SMTP settings for Email alert rules |
 
 ## Logging (NLog + OpenObserve)
 

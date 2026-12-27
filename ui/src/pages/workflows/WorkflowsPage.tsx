@@ -14,6 +14,18 @@ interface EditableVariable {
   type: string;
   defaultValue?: string;
   formula?: string;
+  required?: boolean;
+  allowedValues?: string[];
+  description?: string;
+}
+
+interface VersionEntry {
+  id: string;
+  key: string;
+  version: number;
+  isActive: boolean;
+  isArchived: boolean;
+  updatedAtUtc: string;
 }
 
 interface EditableStep {
@@ -24,6 +36,9 @@ interface EditableStep {
   joinCondition: string;
   onFailure: string;
   timeoutSeconds: number;
+  isSoftDisabled: boolean;
+  priority: number;
+  retryPolicyJson: string;
   positionX: number;
   positionY: number;
   inputsJson: string;
@@ -38,6 +53,8 @@ interface EditableEdge {
 
 const STEP_TYPES = [
   'echo',
+  'wait',
+  'trigger_workflow',
   'python',
   'nodejs',
   'csharp',
@@ -53,6 +70,9 @@ const STEP_TYPES = [
   'ftp',
   's3',
   'azure_blob',
+  'aws_lambda_invoke',
+  'aws_sqs_publish',
+  'azure_service_bus_publish',
   'pgp_encrypt',
   'pgp_decrypt',
   'zip_extract',
@@ -82,7 +102,18 @@ export function WorkflowsPage() {
   const [wfKey, setWfKey] = useState('');
   const [wfName, setWfName] = useState('');
   const [wfDesc, setWfDesc] = useState('');
+  const [wfFolder, setWfFolder] = useState('/');
+  const [wfTags, setWfTags] = useState('');
+  const [slaMaxDuration, setSlaMaxDuration] = useState<string>('');
+  const [slaDeadlineTime, setSlaDeadlineTime] = useState<string>('');
+  const [slaWarningPct, setSlaWarningPct] = useState<number>(80);
   const [vars, setVars] = useState<EditableVariable[]>([]);
+  const [folderFilter, setFolderFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [versions, setVersions] = useState<VersionEntry[]>([]);
+  const [runModalWf, setRunModalWf] = useState<WorkflowDto | null>(null);
+  const [runParams, setRunParams] = useState<Record<string, string>>({});
   const [steps, setSteps] = useState<EditableStep[]>([]);
   const [edges, setEdges] = useState<EditableEdge[]>([]);
   const [activeStepKey, setActiveStepKey] = useState<string>('');
@@ -106,8 +137,14 @@ export function WorkflowsPage() {
 
   const loadAll = useCallback(async () => {
     try {
+      const params = new URLSearchParams();
+      if (showArchived) params.set('includeArchived', 'true');
+      if (folderFilter.trim()) params.set('folder', folderFilter.trim());
+      if (tagFilter.trim()) params.set('tag', tagFilter.trim());
+      const qs = params.toString() ? `?${params.toString()}` : '';
+
       const [wfs, ags, envs] = await Promise.all([
-        fetchJson<WorkflowDto[]>('/api/workflows'),
+        fetchJson<WorkflowDto[]>(`/api/workflows${qs}`),
         fetchJson<AgentDto[]>('/api/agents'),
         fetchJson<AgentEnvironmentDto[]>('/api/environments'),
       ]);
@@ -120,11 +157,21 @@ export function WorkflowsPage() {
     } catch (e) {
       setError(String(e));
     }
-  }, [selected]);
+  }, [selected, showArchived, folderFilter, tagFilter]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!selected) {
+      setVersions([]);
+      return;
+    }
+    void fetchJson<VersionEntry[]>(`/api/workflows/by-key/${encodeURIComponent(selected.key)}/versions`)
+      .then(setVersions)
+      .catch(() => setVersions([]));
+  }, [selected]);
 
   function startNewWorkflow() {
     setError('');
@@ -134,6 +181,11 @@ export function WorkflowsPage() {
     setWfKey('new-workflow');
     setWfName('New Workflow');
     setWfDesc('');
+    setWfFolder('/');
+    setWfTags('');
+    setSlaMaxDuration('');
+    setSlaDeadlineTime('');
+    setSlaWarningPct(80);
     setVars([{ name: 'run_date', type: 'Date', defaultValue: '', formula: "biz_today('US_GENERAL')" }]);
     const firstStep: EditableStep = {
       id: 'temp-1',
@@ -143,6 +195,9 @@ export function WorkflowsPage() {
       joinCondition: 'all_succeeded',
       onFailure: 'abort',
       timeoutSeconds: 300,
+      isSoftDisabled: false,
+      priority: 50,
+      retryPolicyJson: '{}',
       positionX: 140,
       positionY: 120,
       inputsJson: '{"message":"Hello"}',
@@ -163,6 +218,11 @@ export function WorkflowsPage() {
     setWfKey(wf.key);
     setWfName(wf.name);
     setWfDesc(wf.description);
+    setWfFolder(wf.folderPath ?? '/');
+    setWfTags(safeParseJson<string[]>(wf.tagsJson, []).join(', '));
+    setSlaMaxDuration(wf.slaMaxDurationMinutes ? String(wf.slaMaxDurationMinutes) : '');
+    setSlaDeadlineTime(wf.slaDeadlineTime ?? '');
+    setSlaWarningPct(wf.slaWarningPercent ?? 80);
     setVars(safeParseJson<EditableVariable[]>(wf.variablesJson, []));
 
     const idToKey = new Map(wf.steps.map((s) => [s.id, s.stepKey]));
@@ -174,6 +234,9 @@ export function WorkflowsPage() {
       joinCondition: s.joinCondition,
       onFailure: s.onFailure,
       timeoutSeconds: s.timeoutSeconds,
+      isSoftDisabled: Boolean(s.isSoftDisabled),
+      priority: s.priority ?? 50,
+      retryPolicyJson: s.retryPolicyJson ?? '{}',
       positionX: s.positionX && s.positionX > 0 ? s.positionX : 120 + idx * 200,
       positionY: s.positionY && s.positionY > 0 ? s.positionY : 120,
       inputsJson: s.inputsJson ?? '{}',
@@ -198,10 +261,16 @@ export function WorkflowsPage() {
     setError('');
     setMessage('');
     try {
+      const tagsList = wfTags.split(',').map((t) => t.trim()).filter(Boolean);
       const payload = {
         key: wfKey,
         name: wfName,
         description: wfDesc,
+        folderPath: wfFolder.trim() || '/',
+        tagsJson: JSON.stringify(tagsList),
+        slaMaxDurationMinutes: slaMaxDuration ? Number(slaMaxDuration) : null,
+        slaDeadlineTime: slaDeadlineTime.trim() ? slaDeadlineTime.trim() : null,
+        slaWarningPercent: slaWarningPct,
         variablesJson: JSON.stringify(vars),
         steps: steps.map((s) => ({
           stepKey: s.stepKey,
@@ -209,7 +278,10 @@ export function WorkflowsPage() {
           stepType: s.stepType,
           targetSelectorJson: s.targetSelectorJson,
           inputsJson: s.inputsJson,
+          retryPolicyJson: s.retryPolicyJson,
           timeoutSeconds: s.timeoutSeconds,
+          isSoftDisabled: s.isSoftDisabled,
+          priority: s.priority,
           onFailure: s.onFailure,
           joinCondition: s.joinCondition,
           positionX: s.positionX,
@@ -244,14 +316,101 @@ export function WorkflowsPage() {
     }
   }
 
-  async function triggerRun(id: string) {
+  async function triggerRun(wf: WorkflowDto, parameters?: Record<string, string>) {
     setError('');
     try {
-      const res = await fetchJson<{ id: string }>(`/api/workflows/${id}/runs`, {
+      const res = await fetchJson<{ id: string }>(`/api/workflows/${wf.id}/runs`, {
         method: 'POST',
-        body: JSON.stringify({ triggeredBy: 'ui' }),
+        body: JSON.stringify({ triggeredBy: 'ui', parameters: parameters ?? null }),
       });
       setMessage(`Triggered run ${res.id}`);
+      setRunModalWf(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function openRunOrTrigger(wf: WorkflowDto) {
+    const wfVars = safeParseJson<EditableVariable[]>(wf.variablesJson, []);
+    if (wfVars.length > 0) {
+      const defaults: Record<string, string> = {};
+      wfVars.forEach((v) => { defaults[v.name] = v.defaultValue ?? ''; });
+      setRunParams(defaults);
+      setRunModalWf(wf);
+    } else {
+      void triggerRun(wf);
+    }
+  }
+
+  async function archiveOrRestore(wf: WorkflowDto) {
+    setError('');
+    try {
+      if (wf.isArchived) {
+        await fetchJson(`/api/workflows/${wf.id}/restore`, { method: 'POST' });
+        setMessage(`Restored ${wf.key} v${wf.version}`);
+      } else {
+        await fetchJson(`/api/workflows/${wf.id}`, { method: 'DELETE' });
+        setMessage(`Archived ${wf.key} v${wf.version}`);
+      }
+      await loadAll();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function rollbackVersion(versionId: string) {
+    setError('');
+    try {
+      await fetchJson(`/api/workflows/${versionId}/rollback`, { method: 'POST' });
+      setMessage('Rolled back active workflow version.');
+      await loadAll();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function exportBundle() {
+    setError('');
+    try {
+      const bundle = await fetchJson<unknown>('/api/workflows/export');
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'workflows-export.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function importBundleFile(file: File) {
+    setError('');
+    try {
+      const text = await file.text();
+      const res = await fetchJson<{ created: string[]; updated: string[]; errors: string[] }>('/api/workflows/import', {
+        method: 'POST',
+        body: text,
+      });
+      setMessage(`Imported: ${res.created.length} created, ${res.updated.length} updated, ${res.errors.length} error(s).`);
+      if (res.errors.length > 0) setError(res.errors.join(' | '));
+      await loadAll();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function toggleHold(wf: WorkflowDto) {
+    setError('');
+    try {
+      const endpoint = wf.isHeld ? `/api/workflows/${wf.id}/release` : `/api/workflows/${wf.id}/hold`;
+      await fetchJson(endpoint, { method: 'POST' });
+      const refreshed = await fetchJson<WorkflowDto[]>('/api/workflows');
+      setWorkflows(refreshed);
+      const updated = refreshed.find((w) => w.id === wf.id) ?? null;
+      setSelected(updated);
+      setMessage(wf.isHeld ? `Released ${wf.key}` : `Held ${wf.key}`);
     } catch (e) {
       setError(String(e));
     }
@@ -280,6 +439,9 @@ export function WorkflowsPage() {
       joinCondition: 'all_succeeded',
       onFailure: 'abort',
       timeoutSeconds: 300,
+      isSoftDisabled: false,
+      priority: 50,
+      retryPolicyJson: '{}',
       positionX: 120 + (steps.length % 4) * 200,
       positionY: 120 + Math.floor(steps.length / 4) * 120,
       inputsJson: '{}',
@@ -328,6 +490,20 @@ export function WorkflowsPage() {
         {canEdit && (
           <div className="row">
             <button onClick={startNewWorkflow}>+ New Workflow</button>
+            <button className="secondary" onClick={() => void exportBundle()}>Export JSON</button>
+            <label className="secondary" style={{ cursor: 'pointer', padding: '0.45rem 0.75rem', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: '0.875rem', background: '#f8fafc' }}>
+              Import JSON
+              <input
+                type="file"
+                accept="application/json"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void importBundleFile(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
             {selected && !editing && (
               <button className="secondary" onClick={() => startEditWorkflow(selected)}>Edit Selected</button>
             )}
@@ -339,23 +515,34 @@ export function WorkflowsPage() {
       {message && <div className="success-text" style={{ marginBottom: '0.75rem' }}>{message}</div>}
 
       <div className="card">
+        <div className="row" style={{ marginBottom: '0.75rem' }}>
+          <input placeholder="Filter by folder (e.g. /finance)" value={folderFilter} onChange={(e) => setFolderFilter(e.target.value)} />
+          <input placeholder="Filter by tag" value={tagFilter} onChange={(e) => setTagFilter(e.target.value)} />
+          <label style={{ fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+            Show Archived
+          </label>
+        </div>
         <table>
-          <thead><tr><th>Key</th><th>Name</th><th>Version</th><th>Steps</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Key</th><th>Folder</th><th>Name</th><th>Version</th><th>Steps</th><th>Actions</th></tr></thead>
           <tbody>
             {workflows.map((w) => (
               <tr
                 key={w.id}
                 onClick={() => { setSelected(w); setEditing(false); }}
-                style={{ cursor: 'pointer', background: selected?.id === w.id ? '#eff6ff' : undefined }}
+                style={{ cursor: 'pointer', background: selected?.id === w.id ? '#eff6ff' : undefined, opacity: w.isArchived ? 0.6 : 1 }}
               >
-                <td><strong>{w.key}</strong></td>
+                <td><strong>{w.key}</strong>{w.isHeld ? ' [HELD]' : ''}{w.isArchived ? ' [ARCHIVED]' : ''}</td>
+                <td><code>{w.folderPath ?? '/'}</code></td>
                 <td>{w.name}</td>
-                <td>v{w.version}</td>
+                <td>v{w.version}{w.isActive ? '' : ' (old)'}</td>
                 <td>{w.steps.length}</td>
                 <td>
                   <div className="row">
                     {canEdit && <button className="secondary" onClick={(e) => { e.stopPropagation(); startEditWorkflow(w); }}>Edit</button>}
-                    {canEdit && <button onClick={(e) => { e.stopPropagation(); void triggerRun(w.id); }}>Run Now</button>}
+                    {canEdit && <button className="secondary" onClick={(e) => { e.stopPropagation(); void toggleHold(w); }}>{w.isHeld ? 'Release' : 'Hold'}</button>}
+                    {canEdit && <button className="secondary" onClick={(e) => { e.stopPropagation(); void archiveOrRestore(w); }}>{w.isArchived ? 'Restore' : 'Archive'}</button>}
+                    {canEdit && !w.isArchived && <button onClick={(e) => { e.stopPropagation(); openRunOrTrigger(w); }}>Run Now</button>}
                   </div>
                 </td>
               </tr>
@@ -363,6 +550,38 @@ export function WorkflowsPage() {
           </tbody>
         </table>
       </div>
+
+      {runModalWf && (
+        <div className="card" style={{ border: '2px solid #2563eb' }}>
+          <h3 style={{ marginTop: 0 }}>Run Workflow: {runModalWf.name}</h3>
+          {safeParseJson<EditableVariable[]>(runModalWf.variablesJson, []).map((v) => (
+            <div key={v.name} className="row" style={{ marginBottom: '0.5rem' }}>
+              <label style={{ width: 180, fontSize: '0.85rem' }}>
+                <strong>{v.name}</strong>{v.required ? ' *' : ''}
+              </label>
+              {v.allowedValues && v.allowedValues.length > 0 ? (
+                <select
+                  value={runParams[v.name] ?? ''}
+                  onChange={(e) => setRunParams({ ...runParams, [v.name]: e.target.value })}
+                >
+                  {v.allowedValues.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                </select>
+              ) : (
+                <input
+                  style={{ flex: 1 }}
+                  placeholder={v.description ?? v.defaultValue ?? v.type}
+                  value={runParams[v.name] ?? ''}
+                  onChange={(e) => setRunParams({ ...runParams, [v.name]: e.target.value })}
+                />
+              )}
+            </div>
+          ))}
+          <div className="row" style={{ marginTop: '0.75rem' }}>
+            <button onClick={() => void triggerRun(runModalWf, runParams)}>Trigger Run</button>
+            <button className="secondary" onClick={() => setRunModalWf(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
 
       {editing ? (
         <div className="card">
@@ -375,10 +594,17 @@ export function WorkflowsPage() {
             </div>
           </div>
 
-          <div className="row" style={{ marginBottom: '1rem' }}>
+          <div className="row" style={{ marginBottom: '0.5rem' }}>
             <input placeholder="Key" value={wfKey} disabled={!isNew} onChange={(e) => setWfKey(e.target.value)} />
             <input placeholder="Name" style={{ flex: 1 }} value={wfName} onChange={(e) => setWfName(e.target.value)} />
             <input placeholder="Description" style={{ flex: 2 }} value={wfDesc} onChange={(e) => setWfDesc(e.target.value)} />
+          </div>
+          <div className="row" style={{ marginBottom: '1rem' }}>
+            <input placeholder="Folder Path (e.g. /finance)" style={{ width: 210 }} value={wfFolder} onChange={(e) => setWfFolder(e.target.value)} />
+            <input placeholder="Tags (comma-separated)" style={{ flex: 1 }} value={wfTags} onChange={(e) => setWfTags(e.target.value)} />
+            <input placeholder="SLA Max Min (optional)" type="number" style={{ width: 170 }} value={slaMaxDuration} onChange={(e) => setSlaMaxDuration(e.target.value)} />
+            <input placeholder="SLA Deadline HH:mm (optional)" style={{ width: 210 }} value={slaDeadlineTime} onChange={(e) => setSlaDeadlineTime(e.target.value)} />
+            <input placeholder="SLA Warn %" type="number" style={{ width: 120 }} value={slaWarningPct} onChange={(e) => setSlaWarningPct(Number(e.target.value) || 80)} />
           </div>
 
           <DagCanvas
@@ -538,6 +764,30 @@ export function WorkflowsPage() {
                     />
                   </div>
                   <div className="row" style={{ marginBottom: '0.5rem' }}>
+                    <label style={{ fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={activeStep.isSoftDisabled}
+                        onChange={(e) => updateActiveStep({ isSoftDisabled: e.target.checked })}
+                      />
+                      Soft Disabled
+                    </label>
+                    <input
+                      type="number"
+                      style={{ width: 95 }}
+                      placeholder="Priority"
+                      title="Priority (1-100)"
+                      value={activeStep.priority}
+                      onChange={(e) => updateActiveStep({ priority: Number(e.target.value) || 50 })}
+                    />
+                    <input
+                      style={{ flex: 1 }}
+                      placeholder='Retry JSON e.g. {"maxAttempts":3,"delaySeconds":10,"backoffMultiplier":2}'
+                      value={activeStep.retryPolicyJson}
+                      onChange={(e) => updateActiveStep({ retryPolicyJson: e.target.value })}
+                    />
+                  </div>
+                  <div className="row" style={{ marginBottom: '0.5rem' }}>
                     <select
                       value={activeSelector.mode ?? 'co-located'}
                       onChange={(e) => updateActiveStep({ targetSelectorJson: JSON.stringify({ ...activeSelector, mode: e.target.value }) })}
@@ -615,7 +865,20 @@ export function WorkflowsPage() {
           <div className="card">
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.75rem' }}>
               <h3 style={{ margin: 0 }}>{selected.name} (v{selected.version})</h3>
-              {canEdit && <button className="secondary" onClick={() => startEditWorkflow(selected)}>Edit Workflow &amp; Variables</button>}
+              <div className="row">
+                {canEdit && versions.length > 1 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => { if (e.target.value) void rollbackVersion(e.target.value); e.target.value = ''; }}
+                  >
+                    <option value="">Rollback to version...</option>
+                    {versions.filter((v) => v.id !== selected.id).map((v) => (
+                      <option key={v.id} value={v.id}>v{v.version} ({new Date(v.updatedAtUtc).toLocaleDateString()})</option>
+                    ))}
+                  </select>
+                )}
+                {canEdit && <button className="secondary" onClick={() => startEditWorkflow(selected)}>Edit Workflow &amp; Variables</button>}
+              </div>
             </div>
             <DagCanvas
               nodes={selected.steps.map((s) => ({

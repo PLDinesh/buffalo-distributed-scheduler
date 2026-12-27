@@ -81,7 +81,7 @@ public sealed class NatsQueueTriggerListener(
                 continue;
             }
 
-            await orchestrator.StartRunAsync(schedule.WorkflowId, "NatsQueue", $"nats:{subject}", payloadVars, null, ct);
+            await orchestrator.StartRunAsync(schedule.WorkflowId, "NatsQueue", $"nats:{subject}", payloadVars, null, ct: ct);
             schedule.LastRunUtc = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
         }

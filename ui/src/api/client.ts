@@ -97,6 +97,14 @@ export interface WorkflowStepDto {
   timeoutSeconds: number;
   positionX?: number;
   positionY?: number;
+  isSoftDisabled?: boolean;
+  priority?: number;
+  retryPolicyJson?: string;
+  requiredResourcesJson?: string;
+  successExitCodes?: string | null;
+  logMatchPattern?: string | null;
+  logMatchIndicatesFailure?: boolean;
+  preconditionExpression?: string | null;
   inputsJson?: string;
   outputsJson?: string;
   targetSelectorJson?: string;
@@ -109,6 +117,14 @@ export interface WorkflowDto {
   description: string;
   version: number;
   isActive: boolean;
+  isHeld?: boolean;
+  slaDeadlineTime?: string | null;
+  slaTimeZoneId?: string;
+  slaMaxDurationMinutes?: number | null;
+  slaWarningPercent?: number;
+  folderPath?: string;
+  tagsJson?: string;
+  isArchived?: boolean;
   variablesJson?: string;
   steps: WorkflowStepDto[];
   dependencies: { stepId: string; dependsOnStepId: string; condition: string }[];
@@ -123,6 +139,8 @@ export interface WorkflowRunDto {
   triggerType: string;
   triggeredBy: string;
   status: string;
+  slaDeadlineUtc?: string | null;
+  slaStatus?: string;
   variablesSnapshotJson?: string;
   queuedAtUtc: string;
   startedAtUtc?: string;
@@ -132,14 +150,45 @@ export interface WorkflowRunDto {
     id: string;
     stepId?: string;
     stepKey: string;
+    attempt?: number;
+    priority?: number;
+    assignedQueue?: string | null;
     status: string;
     exitCode?: number;
+    nextRetryAtUtc?: string | null;
     startedAtUtc?: string;
     completedAtUtc?: string;
     errorMessage?: string;
     outputsJson?: string;
     logChunkCount: number;
   }[];
+}
+
+export interface AlertInstanceDto {
+  id: string;
+  eventType: string;
+  severity: string;
+  status: string;
+  title: string;
+  message: string;
+  workflowId?: string | null;
+  workflowRunId?: string | null;
+  stepRunId?: string | null;
+  agentId?: string | null;
+  acknowledgedBy?: string | null;
+  resolvedBy?: string | null;
+  createdAtUtc: string;
+}
+
+export interface AlertRuleDto {
+  id: string;
+  name: string;
+  workflowId?: string | null;
+  eventType: string;
+  channelType: string;
+  targetConfigJson: string;
+  isEnabled: boolean;
+  createdAtUtc: string;
 }
 
 export interface HolidayDto {

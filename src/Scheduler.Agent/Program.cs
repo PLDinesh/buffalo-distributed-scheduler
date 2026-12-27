@@ -3,6 +3,7 @@ using NLog.Extensions.Logging;
 using Scheduler.Agent.Options;
 using Scheduler.Agent.Services;
 using Scheduler.Agent.Storage;
+using Scheduler.Executors.Cloud;
 using Scheduler.Executors.Core;
 using Scheduler.Executors.Crypto;
 using Scheduler.Executors.Database;
@@ -46,6 +47,7 @@ builder.Services.AddSingleton<EnvironmentProvisioner>();
 
 // Register all built-in step executors
 builder.Services.AddSingleton<IStepExecutor, EchoStepExecutor>();
+builder.Services.AddSingleton<IStepExecutor, WaitStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, WindowsScriptExecutor>();
 builder.Services.AddSingleton<IStepExecutor, LinuxScriptExecutor>();
 builder.Services.AddSingleton<IStepExecutor, PythonStepExecutor>();
@@ -53,6 +55,9 @@ builder.Services.AddSingleton<IStepExecutor, NodeStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, CSharpStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, DatabaseStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, TransferStepExecutor>();
+builder.Services.AddSingleton<IStepExecutor, AwsLambdaStepExecutor>();
+builder.Services.AddSingleton<IStepExecutor, AwsSqsStepExecutor>();
+builder.Services.AddSingleton<IStepExecutor, AzureServiceBusStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, ZipExtractStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, PgpStepExecutor>();
 builder.Services.AddSingleton<IStepExecutor, RestApiStepExecutor>();

@@ -25,6 +25,11 @@ public sealed class SchedulerDbContext(DbContextOptions<SchedulerDbContext> opti
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ProcessedReceipt> ProcessedReceipts => Set<ProcessedReceipt>();
     public DbSet<AgentEnvironment> AgentEnvironments => Set<AgentEnvironment>();
+    public DbSet<AlertRule> AlertRules => Set<AlertRule>();
+    public DbSet<AlertInstance> AlertInstances => Set<AlertInstance>();
+    public DbSet<ExecutionQueue> ExecutionQueues => Set<ExecutionQueue>();
+    public DbSet<ResourceLock> ResourceLocks => Set<ResourceLock>();
+    public DbSet<ResourceAllocation> ResourceAllocations => Set<ResourceAllocation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -167,6 +172,47 @@ public sealed class SchedulerDbContext(DbContextOptions<SchedulerDbContext> opti
             e.Property(x => x.AgentName).HasMaxLength(128).IsRequired();
             e.Property(x => x.Name).HasMaxLength(128).IsRequired();
             e.Property(x => x.DisplayName).HasMaxLength(280).IsRequired();
+        });
+
+        modelBuilder.Entity<AlertRule>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.EventType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.ChannelType).HasMaxLength(32).IsRequired();
+        });
+
+        modelBuilder.Entity<AlertInstance>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.Status, x.CreatedAtUtc });
+            e.HasIndex(x => new { x.EventType, x.WorkflowRunId, x.StepRunId, x.AgentId });
+            e.Property(x => x.EventType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Severity).HasMaxLength(32).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+        });
+
+        modelBuilder.Entity<ExecutionQueue>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Name).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.State).HasMaxLength(32).IsRequired();
+            e.Property(x => x.DispatchStrategy).HasMaxLength(32).IsRequired();
+        });
+
+        modelBuilder.Entity<ResourceLock>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Name).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+        });
+
+        modelBuilder.Entity<ResourceAllocation>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.StepRunId);
+            e.HasOne(x => x.ResourceLock).WithMany().HasForeignKey(x => x.ResourceLockId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }
