@@ -1,17 +1,11 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace Scheduler.Manager.Data;
 
 public static class SchemaUpgradeGuard
 {
-    public static async Task EnsureSchemaAsync(SchedulerDbContext db, CancellationToken ct = default)
-    {
-        if (!db.Database.IsRelational())
-        {
-            return;
-        }
-
-        await db.Database.ExecuteSqlRawAsync("""
+    public const string UpgradeDdl = """
             CREATE TABLE IF NOT EXISTS "AgentEnvironments" (
                 "Id" uuid PRIMARY KEY,
                 "AgentId" uuid NOT NULL,
@@ -120,6 +114,36 @@ public static class SchemaUpgradeGuard
                 "AllocatedAtUtc" timestamp with time zone NOT NULL
             );
             CREATE INDEX IF NOT EXISTS "IX_ResourceAllocations_StepRunId" ON "ResourceAllocations" ("StepRunId");
-            """, ct);
+            """;
+
+    public static async Task EnsureSchemaAsync(SchedulerDbContext db, CancellationToken ct = default)
+    {
+        if (!db.Database.IsRelational())
+        {
+            return;
+        }
+
+        // Execute directly on DbCommand instead of ExecuteSqlRawAsync so literal '{}' JSON defaults
+        // are not parsed as string.Format placeholders.
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+        {
+            await db.Database.OpenConnectionAsync(ct);
+        }
+
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = UpgradeDdl;
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await db.Database.CloseConnectionAsync();
+            }
+        }
     }
 }
